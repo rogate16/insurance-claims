@@ -1,0 +1,466 @@
+---
+title: "Customer Segmentation Based on Insurance Claims"
+date: "`r Sys.Date()`"
+output:
+  rmdformats::readthedown:
+    highlight: kate
+    number_section: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(cache=TRUE, echo = FALSE, warning = FALSE)
+```
+
+\newpage
+
+```{r message=FALSE}
+library(dplyr) # data wrangling
+library(ggplot2) # data visualization
+library(ggcorrplot) # correlation plot visualization
+library(lubridate) # handling date formatting
+library(gridExtra) # merging ggplots
+library(factoextra) # silhouette method, visualizing clusters
+```
+
+```{r}
+data <- read.csv("claims_q12023.csv", sep = ";")
+```
+
+# Introduction
+
+## Sample Description
+
+The data we'll be analyzing in this article is related to insurance claims in first quarter of 2023. There is a total of 1000 observations and 29 variables in our data set, including age, gender, coverage start date, insurance claim amount, car brands, etc.
+
+With relatively large size of different variables, we could apply some feature engineering techniques later on to reduce the amount of columns within our data as well providing potentially better representing features.
+
+## Research Purpose
+
+The goal is to identify the risk between customers in the line of insurance business. By using customer segmentation techniques such as k-means clustering, we can group customers into different clusters, each characterized by similar behavior within the same cluster and distinguishable values between clusters.
+
+This might help business in understanding their customers, knowing better decisions and actions relating to specific customer's behavior.
+
+```{r}
+rownames(data) <- data$policy_id
+data <- data %>% select(-policy_id)
+
+data <- data %>% mutate(
+  zip_code = as.factor(zip_code),
+  incident_hour = as.factor(incident_hour),
+  production_year = as.factor(production_year),
+  ) %>% mutate_if(
+    is.character, as.factor
+  ) %>% mutate(
+    coverage_start_date = dmy(coverage_start_date),
+    claim_incurred_date = dmy(claim_incurred_date)
+  )
+```
+
+# Exploratory Data Analysis
+
+## Descriptive Statistics
+
+First, we will observe the general overview of the features, such as the values that appears the most, the average value, etc
+
+```{r}
+summary(data)
+```
+
+Some insights we could derive from the statistical summary above:
+
+- Most of the numeric values distributes normally, with the median, 3rd quartile and maximum value don't differ that much
+
+- For the categorical variables, we could see the most occuring values and how it compares to the others
+
+- We could also see the range of coverage start date within the claims data, which spans from 03/1997 to 12/2022
+
+- The column **zip_code** might suit better as characters format as it contains many levels with the most occurring values only appear twice
+
+- Claim incurred date are as specified in the description to be only for the first quarter of 2023
+
+- Column **accident_type** and **police_report_avlbl** has empty values, while column **property_damage** has question mark ("?") values. These might represent unknown or missing values
+
+## Data Visualization
+
+We could also analyze through visual attributes, such as the distribution, density, etc, by observing the plot
+
+**Numeric Variables**
+
+```{r}
+plots_numeric <- c()
+
+for (col in colnames(data %>% select(is.numeric))) {
+  
+  plot <- ggplot(data) +
+    geom_density(aes(data[[col]]), fill = "lightblue") +
+    labs(x = col) +
+    theme_minimal()
+  
+  plots_numeric[[col]] <- ggplotGrob(plot)
+}
+
+grid.arrange(grobs = plots_numeric, ncol = 4)
+```
+
+From the graph above, some patterns appear to exist in the columns:
+
+- Customer age (**cust_age**) and annual premium (**annual_prem**) spreads normally, centered in the middle of the distribution. This means that most of the customers are of the middle age (35-45), with most of the premium is around the same cost, most likely the standard premium cost
+
+- Most of the other variables don't follow specific distributions, but they have extreme values where most of the observations are in. For example, in most cases, the property claim is either 0 or at the lower values
+
+Other than using single variable (univariate), for numeric variables, we could also find relationship between variables (multivariate) using correlation score. The following chart shows how closely related each column with the others, with higher values signify a higher correlation.
+
+```{r}
+ggcorrplot(cor(data %>% select(is.numeric)))
+```
+
+We could see how most variables aren't correlated, with correlation values very close to 0. On the other hand, **total_claim_amount** and each of **vehicle_claim**, **property_claim**, **injury_claim** are highly correlated with correlation score very close to 1. This is reasonable due to the column **total_claim_amount**, as the name suggests, is a sum of the three claim amounts mentioned previously. So for further analysis, we will only use the **total_claim_amount** column as it already represents the other claim amounts.
+
+The other variable with quite significant correlation score is **num_vehicles_involved**. It has a correlation score of around 0.2 with the four variables mentioned above as well. This means that there is a tendency that the more vehicles involved, the higher the claim amount. Again, this is justified by the fact that the more vehicles involved means that the more damage inflicted, and thus the higher claim cost issued by the customer.
+
+**Categorical Variables**
+
+```{r}
+categorical_cols <- colnames(data %>% select(is.factor))
+
+n_half <- round(length(categorical_cols)/2)
+
+plot_category1 <- categorical_cols[1:n_half]
+plot_category2 <- categorical_cols[(n_half+1):length(categorical_cols)]
+```
+
+```{r}
+plots_categorical1 <- c()
+
+for (col in plot_category1) {
+  
+  top_cat <- data[[col]] %>% table() %>% sort(decreasing = TRUE) %>% head(5)
+  
+  plot <- ggplot(data.frame(top_cat)) +
+    geom_col(aes(., Freq), fill = "darkgreen") +
+    labs(y = col) +
+    theme_minimal() + 
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+  
+  plots_categorical1[[col]] <- ggplotGrob(plot)
+}
+
+grid.arrange(grobs = plots_categorical1, ncol = 3)
+```
+
+```{r}
+plots_categorical2 <- c()
+
+for (col in plot_category2) {
+  
+  top_cat <- data[[col]] %>% table() %>% sort(decreasing = TRUE) %>% head(5)
+  
+  plot <- ggplot(data.frame(top_cat)) +
+    geom_col(aes(., Freq), fill = "darkgreen") +
+    labs(y = col) +
+    theme_minimal() + 
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+  
+  plots_categorical2[[col]] <- ggplotGrob(plot)
+}
+
+grid.arrange(grobs = plots_categorical2, ncol = 3)
+```
+
+
+On the chart above, we could see the top 5 values for each feature. Most of the categorical variables have roughly equal distribution between each factors.
+
+## Missing Values
+
+The data has no missing values
+
+```{r}
+sum(is.na(data))
+```
+
+# Feature Engineering
+
+Next, with the amount of columns we got in the data set, we could utilise some of the variables better either by modifying, or merging them with other variables.
+
+## Coverage to Claim Duration
+
+We have a column called **coverage_start_date**, which stands for the date the claims coverage initiated, and **claim_incurred_date**, which stands for the date when the claim was issued. These columns have a lot of unique values due to being a date variable, thus using these columns more likely would add noise to our analysis. So instead we could convert these columns into the gap between the coverage start date and claim incurred date. Let's call this new variable, **coverage_to_claim_duration**.
+
+This would be a numeric column that would be helpful to determine how long have the insurance been available before a claim is issued.
+
+```{r}
+data <- data %>% 
+  mutate(
+    coverage_to_claim_duration = 
+      as.numeric(
+        claim_incurred_date - coverage_start_date)
+  )
+```
+
+Here are some values we got from the new feature
+
+```{r}
+head(data$coverage_to_claim_duration)
+```
+
+We could then also see how the value distributes
+
+```{r}
+summary(data$coverage_to_claim_duration)
+```
+
+```{r}
+ggplot(data) + 
+  geom_density(aes(coverage_to_claim_duration), fill = "lightblue") +
+  theme_minimal() + 
+  labs(x = "Coverage to Claim Duration")
+```
+
+We could notice how the minimum value has a sizable gap with the other statistical summaries. This indicates a case of outliers with the value where there are extreme values that don't fit the distribution. The rest of the values seems to distribute normally based on the observation above, where the gap between the median and maximum is normal.
+
+And since this is a numeric value, we could also see how it correlates with the other numeric features
+
+```{r}
+corr_new_col1 <- data.frame(cor(data %>% select(is.numeric))["coverage_to_claim_duration",])
+colnames(corr_new_col1) <- "coverage_to_claim_duration"
+ggcorrplot(corr_new_col1)
+```
+
+And it's apparent that this new feature isn't correlated with the other numeric columns.
+
+## Incident Time
+
+The column **incident_hour** is also a column with many levels, representing each hour in a day. We could categorize this column better as four events during the day, i.e morning (6-12), afternoon (13-18), evening (19-24), and night (0-5). We could call this column **incident_time**
+
+```{r}
+data$incident_time <- cut(
+  as.numeric(data$incident_hour),
+            breaks = c(0, 6, 12, 18, 24),
+            labels = c("Night", "Morning", "Afternoon", "Evening"))
+```
+
+Here are some values from the new feature
+
+```{r}
+head(data$incident_time)
+```
+
+As with previous variables, we could observe the distribution of this new feature
+
+```{r}
+summary(data$incident_time)
+```
+
+```{r}
+plot_data <- data.frame(sort(table(data$incident_time), decreasing = TRUE))
+
+ggplot(plot_data) + 
+  geom_col(aes(Var1, Freq), fill = "darkgreen") + 
+  theme_minimal() + 
+  labs(x = "Time", y = "Frequency")
+```
+
+We could see how the incidents happened most often during the afternoon (12-18), but generally the difference between each time of the day isn't significant.
+
+## Collision
+
+In the data set, we have column for accident type, with the values of front, rear, or side collision. We also have column for claim type, with the values of single vehicle collision, multi-vehicle collision, parked car, and theft. We could simplify these columns by assigning a boolean variable called **isCollision**, which specifies whether the claim is for collision case or not.
+
+```{r}
+data <- data %>% 
+  mutate(isCollision = 
+           as.factor(
+             ifelse((grepl("collision", claim_type)) &
+                  (grepl("collision", acc_type)),
+                  "Yes", "No"))
+  )
+```
+
+Here's a preview of the new column
+
+```{r}
+head(data$isCollision)
+```
+
+As usual, we could observe the distribution of this new feature
+
+```{r}
+summary(data$isCollision)
+```
+
+```{r}
+plot_data <- data.frame(sort(table(data$isCollision), decreasing = TRUE))
+
+ggplot(plot_data) + 
+  geom_col(aes(Var1, Freq), fill = "darkgreen") + 
+  theme_minimal() + 
+  labs(x = "Collision", y = "Frequency")
+```
+
+It appears that most of the insurance claims issued were due to collision incident.
+
+## Final Features
+
+After the various preparation steps and analysis we've done, we could conclude the features to use for further analysis.
+
+We'll keep most of the original variables, except those that either have been modified or would impact the analysis negatively
+
+- Column **zip_code**, **incident_city**, **car brand**, **car_model** will be removed due to having a lot of unique values
+
+- Column **total_claim_amount** will be the only claim amount column used as it already represents the other columns. Thus, **injury_claim**, **property_claim**, and **vehicle_claim** can be removed
+
+- Columns that were used to create new features will be removed as the information has been represented by these new columns
+
+```{r}
+data <- data %>% 
+  select(-c(zip_code, incident_city, car_brand, car_model, coverage_start_date, claim_incurred_date, incident_hour, claim_type, acc_type, injury_claim, property_claim, vehicle_claim))
+```
+
+So finally, we got these features to use for the customer segmentation process
+
+> cust_age, cust_region, sum_assured_group, ins_deductible, annual_prem, insured_sex, edu_lvl, marital_status, emg_services_notified, num_vehicles_involved, property_damage, bodily_injuries, witnesses, police_report_avlbl, total_claim_amount, production_year, coverage_to_claim_duration, incident_time, isCollision
+
+# Customer Segmentation
+
+Finally, we can get into the customer segmentation step. Here's a snippet of the data we'll use for the customer segmentation process
+
+```{r}
+data[1:6, 1:6]
+```
+
+```{r}
+dim(data)
+```
+
+We have 1000 observations and 19 features to use. We'll be using the K-Means method, which is one of the most common clustering algorithm.
+
+## Factorization
+
+K-Means algorithm could only deal with numeric features. This is due to its approach of calculating the distance between each data points. Thus, we need to first factorize our categorical columns into numeric. Each numeric value will represent each level from the factor in ascending order. For example, in the **insured_sex** column, **F** would be represented by 1 and **M** would be represented by 2.
+
+```{r}
+data_transformed <- data %>% 
+  mutate_if(is.factor, as.numeric)
+
+data_transformed[1:6, 1:6]
+```
+
+## Normalization
+
+To avoid biased calculations where one variable is using different scale with the other, a normalization step is required. For example, while the value of annual premi is commonly in thousands, the value of number of vehicles involved is typically only around the single digit. This difference in scale could produce bias in the analysis where variables with higher range would be seen as more significant due to having higher values
+
+A common normalization method used is the standard scaling, where each numeric value is subtracted from the average of its column, and then divided by the standard deviation of the column. In R, we can use the **scale()** function to achieve this goal.
+
+```{r}
+data_transformed <- data_transformed %>% 
+  mutate_if(is.numeric, scale)
+```
+
+Here's how our data looks like after the normalization step
+
+```{r}
+data_transformed[1:6, 1:6]
+```
+
+## Optimal Number of Cluster
+
+In the K-Means method, we need to specify the amount of clusters the model will have to separate. It's common to use preset values when specified (such as **10** for the digit recognition data set), but otherwise, a more intuitive way is by using a method called **Silhouette Method**.
+
+This method works by applying the K-Means model with various number of clusters. Then, for each cluster size, it calculates the average distance between **each data point to the other within the same cluster (cohesion)** and **each data point to the other outside the cluster (separation)**. These two values are then compared to obtain the silhouette coefficient, and then the average silhouette score is plotted for each size of cluster.
+
+Package **factoextra** offers a convenient way to do this using the **fviz_nbclust** function
+
+```{r}
+fviz_nbclust(data_transformed, kmeans, "silhouette")
+```
+
+We could see how based on the silhouette method, the optimal value for k is **2**.
+
+## K-Means Clustering
+
+Next, we can build our clustering model
+
+```{r}
+set.seed(0)
+kmeans_model <- kmeans(data_transformed, 2)
+```
+
+By observing at the centers, we can see the average value from each cluster for each column. From these values, we could generate some insights on the general attributes and behaviors of the customers within a cluster/segment.
+
+```{r}
+clusters_def <- data.frame(kmeans_model$centers)
+clusters_def
+```
+
+Some general information we could take from the summary above
+
+- Most of the columns doesn't do well in classifying the customers (shown by the small difference between the values), implying that there are no specific patterns between these features and car insurance claim, such as **cust_age**, **ins_deductible**, and **insured_sex**
+
+- On the other hand, some columns such as **total_claim_amount**, shows a clear distinction between the clusters, where cluster 1 is for customers with low total claim amount and cluster 2 is for customers with high total claim amount
+
+## Cluster Identification
+
+A further step in customer segmentation is to analyze the characteristics of each cluster, and interpret them in simplified terms. This could be achieved by observing the summary values above.
+
+Here are some interpretations we could make regarding each clusters, based on the values for columns with clear separation between the two clusters
+
+```{r}
+data.frame(
+  Subject = c("Collision", "Claim Amount", "Vehicle Involvements", "Emergency Service Notified"),
+  "Cluster 1" = c("No", "Low", "Single-Vehicle", "Yes"),
+  "Cluster 2" = c("Yes", "High", "Multi-Vehicle", "No")
+)
+```
+
+And in conclusion,
+
+> **Cluster 1** is for customers who were involved in **non-collision** incidents, such as theft. Thus, these customers subsequently have lower claim amount due to less amount of damage inflicted.
+
+> **Cluster 2** is for customers who were involved in **collision** incidents, either single-vehicle or multi-vehicle. Thus, these customers issued a higher claim amount due to the severe amount of damage inflicted, including property and injury damage.
+
+## Cluster Visualization
+
+Finally, we could observe how the cluster actually looks like in the data set. This way, we can see in clearer way how good the model actually separates the segments, are the distance between clusters distinguishable or not, and the size comparison between each segment.
+
+Since we have multiple features in our data set, we cannot visualize the whole data into a single plot. There are two methods usually used to visualize clusters with multiple features. One, using principal component analysis (PCA) method, by utilising the two most impactful dimensions. And two, by using the most distinguishable columns within the data set (in this case, **total_claim_amount**)
+
+**Principal Component Analysis**
+
+```{r}
+fviz_cluster(kmeans_model, data_transformed,
+             palette = c("blue", "red"), 
+             geom = "point",
+             ggtheme = theme_minimal()
+             )
+```
+
+We could see how the model perfectly separates the data (based on the PCA visualization) into the suitable segments.
+
+**Variable Selection**
+
+```{r}
+ggplot(data_transformed) + 
+  geom_point(aes(x = total_claim_amount,
+                 y = annual_prem,
+                 color =
+                   as.factor(kmeans_model$cluster)
+                 )
+             ) + 
+  scale_color_manual(values = c("1" = "blue", "2" = "red")) +
+  theme_minimal() + 
+  labs(x = "Total Claim Amount", y = "Annual Premium", color = "Cluster")
+```
+
+By using specific column with the highest influence on the clusters (**total_claim_amount**), we can also see a perfect separation between the two clusters, showing that the main difference between each cluster is the total claim amount between them, which was influenced by the type of claim (collision or not).
+
+# Conclusion
+
+In conclusion, we have successfully build a customer segmentation model using the K-Means Clustering method, resulting in a total of 2 clusters. The main separator between each cluster is the total claim amount issued, which is related to the other variables, i.e whether the incident was a collision or not.
+
+The first cluster is for customers with **non-collision** incidents, thus involving less vehicles and inflicting less damage. Therefore, resulting in lower total claim amount incurred.
+
+The second cluster, on the other hand, is for customers with **collision** incidents, thus involving more vehicles and inflicting more damage. Therefore, resulting in higher total claim amount incurred.
+
+This segmentation would be useful to prepare for the insurance claims in the future, where collision-related incidents would incur higher claim cost than those with non-collision incidents.
